@@ -21,6 +21,7 @@ source "$SCRIPT_DIR/lib/type-registry.sh"
 # even when there is nothing to deliver; others (claude-code) stay silent. This
 # is the type's manifest `stop_output=` (data), not a hardcoded type list.
 STOP_OUTPUT="$(agmsg_type_get "$TYPE" stop_output 2>/dev/null || true)"
+STOP_DELIVER="$(agmsg_type_get "$TYPE" stop_deliver 2>/dev/null || true)"
 emit_status_json() {
   [ "$STOP_OUTPUT" = "json" ] || return 0
   printf '{\n  "continue": true,\n  "systemMessage": "%s"\n}\n' "$1"
@@ -155,11 +156,23 @@ fi
 if [ -n "$OUTPUT" ]; then
   # Escape for JSON: backslash, double-quote, newlines, tabs (macOS/Linux compatible)
   ESCAPED=$(printf '%s' "$OUTPUT" | sed 's/\\/\\\\/g; s/"/\\"/g; s/	/\\t/g' | awk '{if(NR>1) printf "\\n"; printf "%s",$0}')
-  cat <<ENDJSON
+  # A type whose manifest sets stop_deliver=followup_message (cursor) injects via
+  # Cursor's native stop hook ONLY when invoked as that hook (hook JSON on stdin).
+  # The same script is also run as cursor's .mdc rule command (no hook stdin),
+  # where the default {decision:block} output is what the agent reads.
+  if [ "$STOP_DELIVER" = "followup_message" ] && printf '%s' "$INPUT" | grep -q '"hook_event_name"'; then
+    cat <<ENDJSON
+{
+  "followup_message": "$ESCAPED"
+}
+ENDJSON
+  else
+    cat <<ENDJSON
 {
   "decision": "block",
   "reason": "$ESCAPED"
 }
 ENDJSON
+  fi
   exit 0
 fi

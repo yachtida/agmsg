@@ -1219,6 +1219,77 @@ JSON
   [ ! -f "$TEST_PROJECT/.cursor/rules/agmsg.mdc" ]
 }
 
+@test "cursor turn writes BOTH the .mdc rule and a .cursor/hooks.json stop hook" {
+  run bash "$SCRIPTS/delivery.sh" set turn cursor "$TEST_PROJECT"
+  [ "$status" -eq 0 ]
+  [ -f "$TEST_PROJECT/.cursor/rules/agmsg.mdc" ]
+  [ -f "$TEST_PROJECT/.cursor/hooks.json" ]
+  local v cmd
+  v=$(sqlite_mem "SELECT json_extract(readfile('$TEST_PROJECT/.cursor/hooks.json'), '\$.version');")
+  [ "$v" = "1" ]
+  cmd=$(sqlite_mem "SELECT json_extract(readfile('$TEST_PROJECT/.cursor/hooks.json'), '\$.hooks.stop[0].command');")
+  [[ "$cmd" =~ "check-inbox.sh" ]]
+  [[ "$cmd" =~ "cursor" ]]
+}
+
+@test "cursor hooks.json merge preserves a pre-existing user hook" {
+  mkdir -p "$TEST_PROJECT/.cursor"
+  cat > "$TEST_PROJECT/.cursor/hooks.json" <<'JSON'
+{ "version": 1, "hooks": { "sessionStart": [ { "command": "./hooks/mine.sh" } ] } }
+JSON
+  bash "$SCRIPTS/delivery.sh" set turn cursor "$TEST_PROJECT"
+  local user agmsg
+  user=$(sqlite_mem "SELECT json_extract(readfile('$TEST_PROJECT/.cursor/hooks.json'), '\$.hooks.sessionStart[0].command');")
+  [ "$user" = "./hooks/mine.sh" ]
+  agmsg=$(sqlite_mem "SELECT json_extract(readfile('$TEST_PROJECT/.cursor/hooks.json'), '\$.hooks.stop[0].command');")
+  [[ "$agmsg" =~ "check-inbox.sh" ]]
+}
+
+@test "cursor off removes the rule and agmsg's stop entry but keeps user hooks" {
+  mkdir -p "$TEST_PROJECT/.cursor"
+  cat > "$TEST_PROJECT/.cursor/hooks.json" <<'JSON'
+{ "version": 1, "hooks": { "sessionStart": [ { "command": "./hooks/mine.sh" } ] } }
+JSON
+  bash "$SCRIPTS/delivery.sh" set turn cursor "$TEST_PROJECT"
+  run bash "$SCRIPTS/delivery.sh" set off cursor "$TEST_PROJECT"
+  [ "$status" -eq 0 ]
+  [ ! -f "$TEST_PROJECT/.cursor/rules/agmsg.mdc" ]
+  [ -f "$TEST_PROJECT/.cursor/hooks.json" ]
+  local stop user
+  stop=$(sqlite_mem "SELECT json_extract(readfile('$TEST_PROJECT/.cursor/hooks.json'), '\$.hooks.stop');")
+  [ -z "$stop" ]
+  user=$(sqlite_mem "SELECT json_extract(readfile('$TEST_PROJECT/.cursor/hooks.json'), '\$.hooks.sessionStart[0].command');")
+  [ "$user" = "./hooks/mine.sh" ]
+}
+
+@test "cursor off deletes a sole-owner hooks.json" {
+  bash "$SCRIPTS/delivery.sh" set turn cursor "$TEST_PROJECT"
+  [ -f "$TEST_PROJECT/.cursor/hooks.json" ]
+  bash "$SCRIPTS/delivery.sh" set off cursor "$TEST_PROJECT"
+  [ ! -f "$TEST_PROJECT/.cursor/hooks.json" ]
+}
+
+@test "check-inbox cursor emits followup_message for a stop-hook invocation" {
+  bash "$SCRIPTS/join.sh" t1 alice cursor "$TEST_PROJECT"
+  bash "$SCRIPTS/join.sh" t1 bob claude-code "$TEST_PROJECT"
+  bash "$SCRIPTS/send.sh" t1 bob alice "ping from bob"
+  run bash -c "echo '{\"hook_event_name\":\"stop\"}' | '$SCRIPTS/check-inbox.sh' cursor '$TEST_PROJECT'"
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "followup_message" ]]
+  [[ "$output" =~ "ping from bob" ]]
+  [[ ! "$output" =~ "decision" ]]
+}
+
+@test "check-inbox cursor emits decision:block for a plain (rule) invocation" {
+  bash "$SCRIPTS/join.sh" t1 alice cursor "$TEST_PROJECT"
+  bash "$SCRIPTS/join.sh" t1 bob claude-code "$TEST_PROJECT"
+  bash "$SCRIPTS/send.sh" t1 bob alice "ping from bob"
+  run bash "$SCRIPTS/check-inbox.sh" cursor "$TEST_PROJECT" </dev/null
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ "decision" ]]
+  [[ ! "$output" =~ "followup_message" ]]
+}
+
 @test "cursor rejects monitor: does NOT delete an existing turn rule" {
   bash "$SCRIPTS/delivery.sh" set turn cursor "$TEST_PROJECT" >/dev/null
   [ -f "$TEST_PROJECT/.cursor/rules/agmsg.mdc" ]
